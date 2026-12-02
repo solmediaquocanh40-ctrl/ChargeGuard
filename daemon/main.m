@@ -1,10 +1,15 @@
-// chargeguardd 0.2.3 - daemon chạy bằng quyền root, đọc pin và ngắt/mở sạc theo giới hạn.
+// chargeguardd 0.3.0 - daemon chạy bằng quyền root, đọc pin và ngắt/mở sạc theo giới hạn.
 // Mặc định luôn là SẠC BÌNH THƯỜNG. Chỉ ngắt sạc khi đã kiểm chứng được một cách ngắt hoạt động.
 // 0.2.0: nhớ phương thức ngắt đã thắng, sạc xung, chế độ lưu kho, vệ sĩ nhiệt khẩn cấp,
 // cảnh báo cáp chập chờn, phát hiện pin bất thường, lịch sử sạc, log bền ở Documents.
+// 0.3.0: CHỐNG NÓNG — nhịp kiểm tra thích ứng (15/60/300 giây theo trạng thái thay vì
+// 15 giây cố định 24/7), file trạng thái chỉ ghi khi có thay đổi thật, prefs đọc từ
+// bộ nhớ đệm (chỉ nạp lại khi file đổi), dò giới hạn gốc tối đa 20 nhịp/lần, lịch sử
+// lấy mẫu tối đa 15 phút/lần, và daemon tự giảm tải khi pin nóng tới ngưỡng tự bảo vệ.
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #include <mach/mach.h>
+#include <math.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <stdarg.h>
@@ -152,6 +157,35 @@ static void SaveState(void) {
     chmod([CG_DAEMON_STATE fileSystemRepresentation], 0644);
 }
 
+// ---------------- 0.3.0: bộ nhớ đệm prefs + bộ đếm chống nóng ----------------
+// Prefs chỉ nạp lại từ đĩa khi mtime của file thay đổi (stat mỗi nhịp là syscall rẻ,
+// rẻ hơn nhiều so với đọc + giải mã cả file plist như bản 0.2.3).
+static NSDictionary *gPrefsCache = nil;
+static time_t gPrefsMtime = 0;
+static NSDictionary *LoadPrefs(void) {
+    struct stat st;
+    if (stat([CG_PREFS_PATH fileSystemRepresentation], &st) == 0) {
+        if (gPrefsCache && st.st_mtime == gPrefsMtime) return gPrefsCache;
+        gPrefsMtime = st.st_mtime;
+    }
+    gPrefsCache = [NSDictionary dictionaryWithContentsOfFile:CG_PREFS_PATH] ?: @{};
+    return gPrefsCache;
+}
+
+// Đếm số lần daemon thức và số lần thật sự ghi file trạng thái trong ngày,
+// lưu vào gState để app/log đối chiếu với bản 0.2.3 (~5.760 lần ghi/ngày).
+static void CountWake(void) {
+    NSCalendar *cal = [NSCalendar currentCalendar];
+    NSDateComponents *dc = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:[NSDate date]];
+    NSInteger day = dc.year * 10000 + dc.month * 100 + dc.day;
+    if ([gState[@"wakeDay"] integerValue] != day) {
+        gState[@"wakeDay"] = @(day);
+        gState[@"wakeCount"] = @0;
+        gState[@"writeCount"] = @0;
+    }
+    gState[@"wakeCount"] = @([gState[@"wakeCount"] intValue] + 1);
+}
+
 // ---------------- Trạng thái chạy ----------------
 static int gWorking = -1;          // phương pháp đã kiểm chứng; -1 chưa biết
 static BOOL gAllFailed = NO;       // đã thử hết mà không cái nào ngắt được
@@ -169,6 +203,7 @@ static int gCableWarn = 0;
 static NSString *gAnomaly = @"";
 static double gAnomalyAt = 0;
 
+static NSDictionary *gLastStatusCmp = nil;
 static void WriteStatus(BatInfo b) {
     NSMutableDictionary *s = [NSMutableDictionary dictionary];
     s[S_PERCENT] = @(b.percent); s[S_CHARGING] = @(b.charging); s[S_EXTERNAL] = @(b.external);
@@ -177,7 +212,6 @@ static void WriteStatus(BatInfo b) {
     s[S_SUPPORTED] = @(gWorking >= 0 ? 1 : (gAllFailed ? 0 : -1));
     s[S_METHOD] = gWorking >= 0 ? MethodName(gWorking) : @"";
     s[S_MESSAGE] = gMsg;
-    s[S_TIME] = @([[NSDate date] timeIntervalSince1970]);
     s[@"heldAt"] = @(gHeldAt);
     s[S_PULSE] = @(gPulseRest);
     s[S_COOL] = @(gCoolActive);
@@ -187,8 +221,25 @@ static void WriteStatus(BatInfo b) {
     s[S_NATIVE] = @(gNative);
     s[S_CABLEWARN] = @(gCableWarn);
     s[S_ANOMALY] = gAnomaly ?: @"";
+    s[S_WAKE_COUNT] = gState[@"wakeCount"] ?: @0;
+    s[S_WRITE_COUNT] = @([gState[@"writeCount"] intValue] + 1); // tính cả lần ghi này
+    // 0.3.0: chỉ ghi khi có thay đổi thật. Bản so sánh bỏ qua mốc giờ và hai bộ đếm,
+    // làm tròn nhiệt theo 0.5°C và dòng theo 100 mA để nhiễu đo không ép ghi liên tục;
+    // bộ đếm thức được đưa vào theo cụm 20 lần để số liệu trong app vẫn tươi.
+    NSMutableDictionary *cmp = [s mutableCopy];
+    [cmp removeObjectForKey:S_WAKE_COUNT];
+    [cmp removeObjectForKey:S_WRITE_COUNT];
+    cmp[S_TEMP] = @(round(b.tempC * 2.0) / 2.0);
+    cmp[S_AMPS] = @((int)lround(b.amps / 100.0) * 100);
+    cmp[@"wakeBucket"] = @([gState[@"wakeCount"] intValue] / 20);
+    if (gLastStatusCmp && [cmp isEqualToDictionary:gLastStatusCmp]) return;
+    gLastStatusCmp = cmp;
+    s[S_TIME] = @([[NSDate date] timeIntervalSince1970]);
     [s writeToFile:CG_STATUS_PATH atomically:YES];
     chmod([CG_STATUS_PATH fileSystemRepresentation], 0644);
+    int wc = [gState[@"writeCount"] intValue] + 1;
+    gState[@"writeCount"] = @(wc);
+    if (wc % 25 == 0) SaveState(); // thỉnh thoảng lưu bộ đếm, không ghi thêm mỗi nhịp
 }
 
 // Thử ngắt sạc, kiểm chứng bằng việc IsCharging/dòng sạc giảm. Chạy khi cần giữ.
@@ -263,9 +314,8 @@ static BOOL ProbeNativeLimit(void) {
 }
 
 // ---------------- Lịch sử sạc (cho biểu đồ trong app) ----------------
-static int gTickCount = 0;
 static void AppendHistory(BatInfo b) {
-    // mỗi 20 tick (~5 phút) ghi một mẫu: [mốc giờ, % pin, nhiệt x10, cờ trạng thái]
+    // 0.3.0: lấy mẫu tối đa mỗi 15 phút (bản cũ ~5 phút): [mốc giờ, % pin, nhiệt x10, cờ trạng thái]
     NSMutableArray *h = [NSMutableArray arrayWithContentsOfFile:CG_HISTORY_PATH];
     if (!h) h = [NSMutableArray array];
     int flags = (b.external ? 1 : 0) | (b.charging ? 2 : 0) | (gHolding ? 4 : 0) | (gPulseRest ? 8 : 0) | (gStorageMode ? 16 : 0);
@@ -276,12 +326,23 @@ static void AppendHistory(BatInfo b) {
 }
 
 // ---------------- Vòng lặp chính ----------------
+// 0.3.0: timer dùng chung để Tick tự đặt lại nhịp thích ứng sau mỗi vòng.
+static dispatch_source_t gTimer = nil;
+static uint64_t gIntervalSec = 15;
+static void SetTickInterval(uint64_t sec) {
+    if (!gTimer || sec == gIntervalSec) return;
+    gIntervalSec = sec;
+    dispatch_source_set_timer(gTimer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)sec * (int64_t)NSEC_PER_SEC),
+                              sec * (uint64_t)NSEC_PER_SEC, 2 * (uint64_t)NSEC_PER_SEC);
+}
+
 static void Tick(void) {
-    NSDictionary *p = [NSDictionary dictionaryWithContentsOfFile:CG_PREFS_PATH] ?: @{};
+    NSDictionary *p = LoadPrefs();
     gLogOn = p[K_LOG] ? [p[K_LOG] boolValue] : YES;
+    CountWake();
 
     BatInfo b = ReadBattery();
-    if (!b.ok) { gMsg = @"Không đọc được pin."; WriteStatus(b); return; }
+    if (!b.ok) { gMsg = @"Không đọc được pin."; WriteStatus(b); SetTickInterval(300); return; }
     double now = [[NSDate date] timeIntervalSince1970];
 
     // --- Đọc cài đặt (mặc định an toàn như bản cũ) ---
@@ -302,7 +363,9 @@ static void Tick(void) {
     }
 
     // --- Giới hạn gốc của Apple: nhường nếu có, trừ khi người dùng cho phép dùng tiếp ---
-    gNative = ProbeNativeLimit();
+    // 0.3.0: chỉ dò lại tối đa 20 nhịp một lần (bản cũ đọc file plist này mỗi nhịp).
+    static int probeSeq = 0;
+    if ((probeSeq++ % 20) == 0) gNative = ProbeNativeLimit();
     BOOL nativeYield = gNative && ![p[K_NATIVE_OK] boolValue];
 
     // --- Sạc đầy một lần + sạc đầy theo Lịch (hai cờ độc lập, tiêu thụ riêng) ---
@@ -355,10 +418,10 @@ static void Tick(void) {
     static int lastPct = -1; static double lastTemp = -1;
     if (lastPct >= 0) {
         if (!b.external && lastPct - b.percent >= 4) {
-            gAnomaly = [NSString stringWithFormat:@"Pin tụt %d%% trong 15 giây khi không dùng sạc — dấu hiệu pin bất thường.", lastPct - b.percent];
+            gAnomaly = [NSString stringWithFormat:@"Pin tụt %d%% đột ngột giữa hai lần kiểm tra khi không dùng sạc — dấu hiệu pin bất thường.", lastPct - b.percent];
             gAnomalyAt = now; CGLog(@"BẤT THƯỜNG: %@", gAnomaly);
         } else if (lastTemp > 0 && b.tempC - lastTemp >= 4.0 && !b.charging) {
-            gAnomaly = [NSString stringWithFormat:@"Nhiệt độ pin nhảy %.1f°C trong 15 giây — dấu hiệu pin bất thường.", b.tempC - lastTemp];
+            gAnomaly = [NSString stringWithFormat:@"Nhiệt độ pin nhảy %.1f°C giữa hai lần kiểm tra — dấu hiệu pin bất thường.", b.tempC - lastTemp];
             gAnomalyAt = now; CGLog(@"BẤT THƯỜNG: %@", gAnomaly);
         } else if (gAnomaly.length && now - gAnomalyAt > 1800) {
             gAnomaly = @"";
@@ -470,7 +533,37 @@ static void Tick(void) {
     if (gEmerg && enabled) gMsg = [NSString stringWithFormat:@"VỆ SĨ NHIỆT: pin %.1f°C, đã ngắt sạc để bảo vệ pin.", b.tempC];
 
     WriteStatus(b);
-    if (++gTickCount % 20 == 0) AppendHistory(b);
+
+    // --- Lịch sử: tối đa 15 phút một mẫu (bản cũ ~5 phút, mỗi lần viết lại cả file) ---
+    static double lastHist = 0;
+    if (now - lastHist >= 900) { lastHist = now; AppendHistory(b); }
+
+    // --- 0.3.0: tự giảm tải + nhịp thích ứng (chống nóng) ---
+    // Pin nóng tới ngưỡng tự bảo vệ thì daemon giãn nhịp tối đa và bỏ qua việc phụ,
+    // ưu tiên hạ nhiệt trước; trạng thái chuyển đổi được ghi log đúng một lần.
+    BOOL selfGuard = p[K_SELF_GUARD] ? [p[K_SELF_GUARD] boolValue] : YES;
+    int selfTemp = p[K_SELF_TEMP] ? [p[K_SELF_TEMP] intValue] : 42;
+    if (selfTemp < 38) selfTemp = 38;
+    if (selfTemp > 48) selfTemp = 48;
+    static BOOL inBackoff = NO;
+    uint64_t tier;
+    if (selfGuard && b.tempC >= selfTemp) {
+        if (!inBackoff) {
+            inBackoff = YES;
+            CGLog(@"tự giảm tải vì máy nóng (pin %.1f°C, ngưỡng %d°C): daemon giãn nhịp tối đa, tắt vòng phụ", b.tempC, selfTemp);
+        }
+        tier = 300;
+    } else {
+        if (inBackoff) { inBackoff = NO; CGLog(@"hết giảm tải: pin đã nguội dưới ngưỡng tự bảo vệ (%.1f°C)", b.tempC); }
+        if (!b.external) {
+            tier = 300; // dùng pin chờ: 5 phút một nhịp là đủ
+        } else {
+            BOOL nearLimit = enabled && effLimit < 100 && b.percent >= effLimit - hyst - 2;
+            BOOL nearTemp = tempOn && b.tempC >= tempMax - 2;
+            tier = (nearLimit || nearTemp || gHolding || gEmerg || gPulseRest || gCoolActive) ? 15 : 60;
+        }
+    }
+    SetTickInterval(tier);
 }
 
 int main(int argc, char **argv) {
@@ -479,7 +572,7 @@ int main(int argc, char **argv) {
         LoadState();
         if (gState[@"working"]) gWorking = [gState[@"working"] intValue];
         gAllFailed = [gState[@"allFailed"] boolValue];
-        CGLog(@"chargeguardd 0.2.3 khởi động (phương thức đã nhớ: %@)", gWorking >= 0 ? MethodName(gWorking) : @"chưa có");
+        CGLog(@"chargeguardd 0.3.0 khởi động (phương thức đã nhớ: %@)", gWorking >= 0 ? MethodName(gWorking) : @"chưa có");
         ReleaseAllMethods();              // luôn bắt đầu ở trạng thái sạc bình thường
         // Dọn khi bị tắt
         signal(SIGTERM, SIG_IGN);
@@ -487,10 +580,12 @@ int main(int argc, char **argv) {
         dispatch_source_set_event_handler(term, ^{ ReleaseAllMethods(); CGLog(@"nhận SIGTERM, mở sạc và thoát"); exit(0); });
         dispatch_resume(term);
 
-        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), 15 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);
-        dispatch_source_set_event_handler(t, ^{ @autoreleasepool { Tick(); } });
-        dispatch_resume(t);
+        // 0.3.0: nhịp khởi đầu 15 giây để có số đọc đầu tiên nhanh, sau đó Tick
+        // tự đặt lại nhịp thích ứng 15/60/300 giây theo trạng thái máy.
+        gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(gTimer, dispatch_time(DISPATCH_TIME_NOW, 0), 15 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);
+        dispatch_source_set_event_handler(gTimer, ^{ @autoreleasepool { Tick(); } });
+        dispatch_resume(gTimer);
         [[NSRunLoop mainRunLoop] run];
     }
     return 0;

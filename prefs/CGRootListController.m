@@ -1,4 +1,4 @@
-// CGRootListController 0.2.3 — trang Cài đặt của ChargeGuard.
+// CGRootListController 0.3.0 — trang Cài đặt của ChargeGuard.
 // Giữ nguyên khung của bản cũ (trạng thái, hồ sơ, ngoại lệ, các nút công cụ)
 // và thêm: sạc cấp tốc, respring, đặt lại mặc định, xuất/nhập file cài đặt,
 // chẩn đoán đầy đủ (model máy, bản iOS, phương thức ngắt sạc) trong phần chép log.
@@ -81,7 +81,7 @@ static void SetPref(NSString *key, id val) {
     NSDictionary *s = [NSDictionary dictionaryWithContentsOfFile:CG_STATUS_PATH];
     NSString *text;
     if (!s) {
-        text = @"Chưa có dữ liệu. Daemon chargeguardd chưa chạy hoặc chưa kịp ghi. Hãy đợi 15 giây rồi bấm Làm mới. Nếu vẫn trống, hãy khởi động lại máy hoặc gửi log.";
+        text = @"Chưa có dữ liệu. Daemon chargeguardd chưa chạy hoặc chưa kịp ghi. Hãy đợi một lát rồi bấm Làm mới. Nếu vẫn trống, hãy khởi động lại máy hoặc gửi log.";
     } else {
         int sup = [s[S_SUPPORTED] intValue];
         NSString *supText = sup == 1 ? [NSString stringWithFormat:@"Ngắt sạc: hoạt động (%@)", s[S_METHOD]]
@@ -100,12 +100,12 @@ static void SetPref(NSString *key, id val) {
         if (cable >= 4) [mode appendFormat:@"\nCáp chập chờn: %d lần ngắt-nối/10 phút.", cable / 2];
         double age = [[NSDate date] timeIntervalSince1970] - [s[S_TIME] doubleValue];
         text = [NSString stringWithFormat:
-                @"Pin: %@%%  •  %@%@\nNhiệt độ: %.1f°C  •  Dòng: %@ mA\nChu kỳ sạc: %@  •  Sức khoẻ pin: %@%%\n%@\n%@\n(cập nhật %.0f giây trước)",
+                @"Pin: %@%%  •  %@%@\nNhiệt độ: %.1f°C  •  Dòng: %@ mA\nChu kỳ sạc: %@  •  Sức khoẻ pin: %@%%\n%@\n%@\nDaemon hôm nay: thức %@ lần • ghi file %@ lần (0.3.0 chống nóng — bản cũ ghi ~5.760 lần/ngày)\n(cập nhật %.0f giây trước)",
                 s[S_PERCENT],
                 [s[S_HOLDING] boolValue] ? @"đang giữ (không sạc)" : ([s[S_CHARGING] boolValue] ? @"đang sạc" : ([s[S_EXTERNAL] boolValue] ? @"đã cắm, không sạc" : @"không cắm sạc")),
                 mode,
                 [s[S_TEMP] doubleValue], s[S_AMPS], s[S_CYCLES], [s[S_HEALTH] intValue] > 0 ? s[S_HEALTH] : @"?",
-                supText, s[S_MESSAGE] ?: @"", age];
+                supText, s[S_MESSAGE] ?: @"", s[S_WAKE_COUNT] ?: @0, s[S_WRITE_COUNT] ?: @0, age];
     }
     PSSpecifier *g = [self specifierForID:@"statusGroup"];
     if (g) {
@@ -128,14 +128,22 @@ static void SetPref(NSString *key, id val) {
             if (t.length) [arr addObject:t];
         }
         SetPref(K_EXCEPT, arr);
+    } else if ([key isEqualToString:@"gameText"]) {
+        // 0.3.0: danh sách game (bundle id) — game đang mở thì engine nới toàn bộ
+        NSMutableArray *arr = [NSMutableArray array];
+        for (NSString *part in [(NSString *)value componentsSeparatedByString:@","]) {
+            NSString *t = [part stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length) [arr addObject:t];
+        }
+        SetPref(K_GAME_APPS, arr);
     } else if ([key isEqualToString:@"profile"]) {
         int pr = [value intValue];
         if (pr >= 1 && pr <= 3) {
             //            CPU  Freeze BT   Loc   AirD  LPM
             BOOL t[4][6] = {{0},
                             {0, 0, 0, 0, 0, 1},   // Nhẹ: chỉ nguồn điện thấp
-                            {1, 0, 1, 0, 0, 1},   // Cân bằng
-                            {1, 1, 1, 1, 1, 1}};  // Mạnh
+                            {1, 1, 1, 0, 0, 1},   // Cân bằng = "Tiết kiệm" 0.3.0: đóng băng nền sau 10 phút
+                            {1, 1, 1, 1, 1, 1}};  // Mạnh = "Siêu" 0.3.0: đóng băng nền sau 3 phút
             NSArray *keys = @[K_S_CPU, K_S_FREEZE, K_S_BT, K_S_LOC, K_S_AIRDROP, K_S_LPM];
             for (int i = 0; i < 6; i++) SetPref(keys[i], @(t[pr][i]));
             [self reloadSpecifiers];
@@ -186,7 +194,11 @@ static NSArray *KnownKeys(void) {
              K_S_BT, K_S_LOC, K_S_AIRDROP, K_S_LPM, K_EXCEPT, @"exceptText",
              K_FLOOR, K_NOTIFY_FAIL,
              K_COOL_ON, K_COOL_TEMP, K_COOL_SLOW, K_COOL_APPS, K_COOL_LPM,
-             K_COOL_DIM, K_COOL_DIMLV, K_COOL_AIR, K_COOL_NOTIFY];
+             K_COOL_DIM, K_COOL_DIMLV, K_COOL_AIR, K_COOL_NOTIFY,
+             K_FREEZE_PER_APP, K_GAME_APPS, K_LEARNED_APPS, @"gameText",
+             K_SAVE_SCREENOFF_CPU, K_SAVE_BATT_GATE, K_SAVE_NIGHT_ON, K_SAVE_NIGHT_START, K_SAVE_NIGHT_END,
+             K_SELF_GUARD, K_SELF_TEMP,
+             K_APP_THEME, K_THEME_NIGHT_ON, K_THEME_NIGHT_START, K_THEME_NIGHT_END, K_THEME_NIGHT_MODE];
 }
 
 - (void)resetDefaults {
@@ -212,7 +224,7 @@ static NSArray *KnownKeys(void) {
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     for (NSString *k in KnownKeys()) if (cur[k]) out[k] = cur[k];
     out[@"_chargeguard"] = @"settings";
-    out[@"_version"] = @"0.2.3";
+    out[@"_version"] = @"0.3.0";
     NSError *err = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted error:&err];
     if (!data) { [self alert:@"Xuất cài đặt" message:@"Không tạo được file."]; return; }
@@ -263,7 +275,7 @@ static NSArray *KnownKeys(void) {
     NSDictionary *s = [NSDictionary dictionaryWithContentsOfFile:CG_STATUS_PATH];
     NSString *sliderDiag = (__bridge_transfer NSString *)CFPreferencesCopyAppValue(CFSTR("diagSlider"), (__bridge CFStringRef)CG_DOMAIN) ?: @"chưa có dữ liệu";
     NSString *diag = [NSString stringWithFormat:
-        @"Máy: %s • iOS %@ • ChargeGuard 0.2.3\nNgắt sạc: %@\nNhãn số thanh trượt: %@\n",
+        @"Máy: %s • iOS %@ • ChargeGuard 0.3.0\nNgắt sạc: %@\nNhãn số thanh trượt: %@\n",
         uts.machine, [UIDevice currentDevice].systemVersion,
         [s[S_SUPPORTED] intValue] == 1 ? [NSString stringWithFormat:@"hoạt động (%@)", s[S_METHOD]]
         : [s[S_SUPPORTED] intValue] == 0 ? @"KHÔNG hỗ trợ" : @"chưa kiểm tra",
@@ -276,6 +288,13 @@ static NSArray *KnownKeys(void) {
 - (void)clearLog {
     [@"" writeToFile:CG_LOG_PATH atomically:YES encoding:NSUTF8StringEncoding error:nil];
     [self alert:@"Log" message:@"Đã xoá."];
+}
+
+// 0.3.0: chỉnh riêng từng app (3 trạng thái) và xem app đã học nằm trong app
+// ChargeGuard — trang Cài đặt chỉ dẫn đường, không dựng thêm trang con ở đây.
+- (void)perAppInfo {
+    [self alert:@"Chỉnh riêng từng app"
+        message:@"Mở app ChargeGuard > tab Cài đặt > mục Đóng băng app nền để: đặt từng app là Đóng băng ngay / Theo mức chung / Không bao giờ, và xem danh sách app máy đã tự học (mở từ 5 lần/ngày thì luôn được sống). App đang bị đóng băng xem ở tab Tổng quan. Danh sách trắng khoá cứng (Điện thoại, Tin nhắn, Zalo, Messenger, Báo thức, Tìm iPhone) luôn được giữ sống và không cần chỉnh."];
 }
 
 - (void)alert:(NSString *)title message:(NSString *)msg {

@@ -1,6 +1,7 @@
 #import "CGMoreViewController.h"
 #import "CGAppUtil.h"
 #import "CGTheme.h"
+#import "CGAppListViewController.h"
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <sys/stat.h>
@@ -9,6 +10,7 @@
 extern char **environ;
 
 @interface CGMoreViewController () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
+@property (nonatomic, strong) UISwitch *nightSwitch;
 @end
 
 @implementation CGMoreViewController
@@ -33,44 +35,108 @@ static NSArray *CGKnownKeys(void) {
              K_S_BT, K_S_LOC, K_S_AIRDROP, K_S_LPM, K_EXCEPT, @"exceptText",
              K_FLOOR, K_NOTIFY_FAIL,
              K_COOL_ON, K_COOL_TEMP, K_COOL_SLOW, K_COOL_APPS, K_COOL_LPM,
-             K_COOL_DIM, K_COOL_DIMLV, K_COOL_AIR, K_COOL_NOTIFY];
+             K_COOL_DIM, K_COOL_DIMLV, K_COOL_AIR, K_COOL_NOTIFY,
+             K_FREEZE_PER_APP, K_GAME_APPS, K_LEARNED_APPS, @"gameText",
+             K_SAVE_SCREENOFF_CPU, K_SAVE_BATT_GATE, K_SAVE_NIGHT_ON, K_SAVE_NIGHT_START, K_SAVE_NIGHT_END,
+             K_SELF_GUARD, K_SELF_TEMP,
+             K_APP_THEME, K_THEME_NIGHT_ON, K_THEME_NIGHT_START, K_THEME_NIGHT_END, K_THEME_NIGHT_MODE];
 }
 
 #pragma mark - Table
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)sec {
-    if (sec == 0) return (NSInteger)[CGTheme modeNames].count + 2;
-    if (sec == 1) return 4;
+    if (sec == 0) return 11;   // 5 theme + đêm (công tắc, theme đêm, 2 giờ) + ảnh nền (chọn, xoá)
+    if (sec == 1) return 1;
+    if (sec == 2) return 4;
     return 3;
 }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)sec {
-    return @[@"Nền app", @"Dữ liệu", @"Hệ thống"][sec];
+    return @[@"Giao diện app", @"Đóng băng app nền", @"Dữ liệu", @"Hệ thống"][sec];
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)sec {
-    if (sec == 2) return @"ChargeGuard 0.2.0 — giới hạn sạc, sạc xung, lưu kho pin, tiết kiệm khi tắt màn hình. Mọi cài đặt ở đây đồng bộ với trang ChargeGuard trong Cài đặt.";
+    if (sec == 0) return @"Theme chỉ đổi bảng màu nền và điểm nhấn, bố cục giữ nguyên. Đen OLED dùng nền đen tuyền — điểm ảnh OLED tắt hẳn nên theme này tự nó cũng đỡ hao pin. Chọn ảnh nền ở dưới sẽ quay về hệ nền cũ và bỏ qua theme.";
+    if (sec == 1) return @"Trạng thái từng app ghi vào khoá freezePerApp, tweak đọc cùng khoá đó. Danh sách trắng khoá cứng không có ở đây vì không chỉnh được ở bất kỳ đâu.";
+    if (sec == 3) return @"ChargeGuard 0.3.0 — daemon chống nóng, đóng băng app nền giữ nguyên thông báo, giới hạn sạc, sạc xung, lưu kho pin, làm mát khi sạc. Mọi cài đặt ở đây đồng bộ với trang ChargeGuard trong Cài đặt.";
     return nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"c"];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"c"];
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.textLabel.textColor = [UIColor labelColor];
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    NSInteger names = (NSInteger)[CGTheme modeNames].count;
+    NSDictionary *p = CGPrefs();
     if (ip.section == 0) {
-        if (ip.row < names) {
-            cell.textLabel.text = [CGTheme modeNames][ip.row];
-            cell.accessoryType = ([CGTheme mode] == ip.row) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-        } else if (ip.row == names) {
-            cell.textLabel.text = @"Chọn ảnh từ thư viện…";
+        if (ip.row < 5 || ip.row == 5) {
+            UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"sub"];
+            if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"sub"];
+            cell.accessoryView = nil;
+            cell.textLabel.textColor = [UIColor labelColor];
+            cell.detailTextLabel.numberOfLines = 2;
+            if (ip.row < 5) {
+                cell.textLabel.text = [CGTheme appThemeNames][ip.row];
+                cell.detailTextLabel.text = [CGTheme appThemeDescriptions][ip.row];
+                cell.accessoryType = ([CGTheme appTheme] == ip.row) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            } else {
+                cell.textLabel.text = @"Tự chuyển theme tối vào ban đêm";
+                cell.detailTextLabel.text = @"Tới khung giờ đêm, app tự dùng theme tối bạn chọn ở dưới; sáng ra trả về theme chính.";
+                if (!self.nightSwitch) {
+                    self.nightSwitch = [UISwitch new];
+                    [self.nightSwitch addTarget:self action:@selector(nightSwitchChanged) forControlEvents:UIControlEventValueChanged];
+                }
+                self.nightSwitch.on = CGB(p, K_THEME_NIGHT_ON, NO);
+                cell.accessoryView = self.nightSwitch;
+                cell.accessoryType = UITableViewCellAccessoryNone;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            }
+            return cell;
+        }
+        UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"v1"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"v1"];
+        cell.accessoryView = nil;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.textLabel.textColor = [UIColor labelColor];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (ip.row == 6) {
+            cell.textLabel.text = @"Theme tối dùng ban đêm";
+            NSInteger nm = CGI(p, K_THEME_NIGHT_MODE, 2);
+            if (nm < 0 || nm > 4) nm = 2;
+            cell.detailTextLabel.text = [CGTheme appThemeNames][nm];
+        } else if (ip.row == 7) {
+            cell.textLabel.text = @"Giờ bắt đầu đêm";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%d:00", CGI(p, K_THEME_NIGHT_START, 22)];
+        } else if (ip.row == 8) {
+            cell.textLabel.text = @"Giờ kết thúc đêm";
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"%d:00", CGI(p, K_THEME_NIGHT_END, 6)];
+        } else if (ip.row == 9) {
+            cell.textLabel.text = @"Chọn ảnh nền từ thư viện…";
             cell.textLabel.textColor = [UIColor systemBlueColor];
+            cell.accessoryType = UITableViewCellAccessoryNone;
         } else {
             cell.textLabel.text = @"Xoá ảnh nền";
             cell.textLabel.textColor = [UIColor systemRedColor];
+            cell.accessoryType = UITableViewCellAccessoryNone;
         }
-    } else if (ip.section == 1) {
+        return cell;
+    }
+    if (ip.section == 1) {
+        UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"sub"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"sub"];
+        cell.accessoryView = nil;
+        cell.textLabel.textColor = [UIColor labelColor];
+        cell.textLabel.text = @"Chỉnh riêng từng app";
+        NSArray *learned = [p[K_LEARNED_APPS] isKindOfClass:[NSArray class]] ? p[K_LEARNED_APPS] : @[];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"Đặt từng app: đóng băng ngay / theo mức chung / không bao giờ. Máy đã học %lu app.", (unsigned long)learned.count];
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"c"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"c"];
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.accessoryView = nil;
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (ip.section == 2) {
         cell.textLabel.text = @[@"Xuất file cài đặt", @"Nhập file cài đặt", @"Xuất báo cáo pin tháng này", @"Chia sẻ log"][ip.row];
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else {
@@ -81,23 +147,60 @@ static NSArray *CGKnownKeys(void) {
     return cell;
 }
 
+- (void)nightSwitchChanged { CGSetPref(K_THEME_NIGHT_ON, @(self.nightSwitch.on)); }
+
+- (void)pickNightTheme {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Theme tối dùng ban đêm" message:@"Ban đêm app sẽ tự chuyển sang theme này." preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSInteger i = 0; i < 5; i++) {
+        NSInteger ii = i;
+        [a addAction:[UIAlertAction actionWithTitle:[CGTheme appThemeNames][ii] style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+            CGSetPref(K_THEME_NIGHT_MODE, @(ii));
+            [self.tableView reloadData];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)pickHourForKey:(NSString *)key title:(NSString *)title {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    for (int h = 0; h < 24; h++) {
+        int hh = h;
+        [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%d:00", hh] style:UIAlertActionStyleDefault handler:^(UIAlertAction *act) {
+            CGSetPref(key, @(hh));
+            [self.tableView reloadData];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
-    NSInteger names = (NSInteger)[CGTheme modeNames].count;
     if (ip.section == 0) {
-        if (ip.row < names) {
-            [CGTheme setMode:ip.row];
+        if (ip.row < 5) {
+            CGSetPref(K_APP_THEME, @(ip.row));
             [CGTheme applyToTableView:self.tableView];
             [CGTheme applyAccentToWindow:self.view.window];
             [self.tableView reloadData];
-        } else if (ip.row == names) {
+        } else if (ip.row == 6) {
+            [self pickNightTheme];
+        } else if (ip.row == 7) {
+            [self pickHourForKey:K_THEME_NIGHT_START title:@"Giờ bắt đầu đêm"];
+        } else if (ip.row == 8) {
+            [self pickHourForKey:K_THEME_NIGHT_END title:@"Giờ kết thúc đêm"];
+        } else if (ip.row == 9) {
             PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] initWithPhotoLibrary:[PHPhotoLibrary sharedPhotoLibrary]];
             cfg.filter = [PHPickerFilter imagesFilter];
             cfg.selectionLimit = 1;
             PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:cfg];
             picker.delegate = self;
             [self presentViewController:picker animated:YES completion:nil];
-        } else {
+        } else if (ip.row == 10) {
             [CGTheme removeBackgroundImage];
             if ([CGTheme mode] == 7) [CGTheme setMode:0];
             [CGTheme applyToTableView:self.tableView];
@@ -106,6 +209,10 @@ static NSArray *CGKnownKeys(void) {
         return;
     }
     if (ip.section == 1) {
+        [self.navigationController pushViewController:[CGAppListViewController new] animated:YES];
+        return;
+    }
+    if (ip.section == 2) {
         if (ip.row == 0) [self exportSettings];
         else if (ip.row == 1) [self importSettings];
         else if (ip.row == 2) [self exportReport];
@@ -132,6 +239,9 @@ static NSArray *CGKnownKeys(void) {
         if (![obj isKindOfClass:[UIImage class]]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([CGTheme saveBackgroundImage:(UIImage *)obj]) {
+                // Chọn ảnh nền = quay về hệ nền cũ: gỡ khoá theme thiết kế.
+                CFPreferencesSetAppValue((__bridge CFStringRef)K_APP_THEME, NULL, (__bridge CFStringRef)CG_DOMAIN);
+                CFPreferencesAppSynchronize((__bridge CFStringRef)CG_DOMAIN);
                 [CGTheme setMode:7];
                 [CGTheme applyToTableView:self.tableView];
                 [self.tableView reloadData];
@@ -149,7 +259,7 @@ static NSArray *CGKnownKeys(void) {
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     for (NSString *k in CGKnownKeys()) if (cur[k]) out[k] = cur[k];
     out[@"_chargeguard"] = @"settings";
-    out[@"_version"] = @"0.2.0";
+    out[@"_version"] = @"0.3.0";
     NSData *data = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingPrettyPrinted error:nil];
     NSString *path = @"/var/mobile/Documents/ChargeGuard-settings.json";
     if (![data writeToFile:path atomically:YES]) { CGShowAlert(self, @"Xuất cài đặt", @"Không ghi được file."); return; }
@@ -184,12 +294,13 @@ static NSArray *CGKnownKeys(void) {
     NSDictionary *p = CGPrefs();
     NSDateFormatter *mf = [NSDateFormatter new];
     mf.dateFormat = @"MM/yyyy";
-    NSMutableString *r = [NSMutableString stringWithFormat:@"BÁO CÁO PIN — %@\nChargeGuard 0.2.0\n\n", [mf stringFromDate:[NSDate date]]];
+    NSMutableString *r = [NSMutableString stringWithFormat:@"BÁO CÁO PIN — %@\nChargeGuard 0.3.0\n\n", [mf stringFromDate:[NSDate date]]];
     [r appendFormat:@"Sức khoẻ pin: %@%% • Chu kỳ hiện tại: %@\n", [s[S_HEALTH] intValue] > 0 ? s[S_HEALTH] : @"?", s[S_CYCLES] ?: @"?"];
     int base = CGI(p, K_STAT_CYCLES0, 0);
     if (base > 0) [r appendFormat:@"Chu kỳ đã thêm trong tháng: %d\n", [s[S_CYCLES] intValue] - base];
     NSArray *h = [NSArray arrayWithContentsOfFile:CG_HISTORY_PATH];
-    long held = 0; double maxTemp = 0; long samples = 0;
+    double maxTemp = 0; long samples = 0;
+    NSMutableArray *monthRows = [NSMutableArray array];
     NSCalendar *cal = [NSCalendar currentCalendar];
     NSInteger month = [cal component:NSCalendarUnitMonth fromDate:[NSDate date]];
     if ([h isKindOfClass:[NSArray class]]) {
@@ -198,12 +309,14 @@ static NSArray *CGKnownKeys(void) {
             NSDate *d = [NSDate dateWithTimeIntervalSince1970:[row[0] doubleValue]];
             if ([cal component:NSCalendarUnitMonth fromDate:d] != month) continue;
             samples++;
-            if ([row[3] intValue] & 4) held++;
+            [monthRows addObject:row];
             double t = [row[2] doubleValue] / 10.0;
             if (t > maxTemp) maxTemp = t;
         }
     }
-    [r appendFormat:@"Thời gian giữ ở giới hạn: %.1f giờ • Nhiệt độ pin cao nhất: %.1f°C\n", held * 5.0 / 60.0, maxTemp];
+    // 0.3.0: tính theo khoảng cách mốc giờ thật giữa các mẫu (daemon lấy mẫu 15
+    // phút, không còn giả định 5 phút như bản cũ).
+    [r appendFormat:@"Thời gian giữ ở giới hạn: %.1f giờ • Nhiệt độ pin cao nhất: %.1f°C\n", CGHeldHours(monthRows), maxTemp];
     NSArray *o = [NSArray arrayWithContentsOfFile:CG_OUTAGE_PATH];
     [r appendFormat:@"Số lần mất điện đã ghi: %lu\n", (unsigned long)([o isKindOfClass:[NSArray class]] ? o.count : 0)];
     [r appendFormat:@"Mức giới hạn đang đặt: %d%% • Ngắt sạc: %@\n", CGI(p, K_LIMIT, 90),

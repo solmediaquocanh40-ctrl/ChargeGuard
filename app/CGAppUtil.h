@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <notify.h>
+#include <math.h>
 #import "../Shared/CGShared.h"
 
 static inline NSDictionary *CGPrefs(void) {
@@ -31,6 +32,42 @@ static inline NSString *CGStateText(NSDictionary *s) {
     if ([s[S_CHARGING] boolValue]) return @"Đang sạc";
     if ([s[S_EXTERNAL] boolValue]) return @"Đã cắm sạc, không sạc";
     return @"Không cắm sạc";
+}
+
+// 0.3.0: tổng giờ đã giữ ở giới hạn, tính theo khoảng cách mốc giờ thật giữa các
+// mẫu liên tiếp (bản cũ giả định mỗi mẫu 5 phút — daemon 0.3.0 lấy mẫu 15 phút).
+static inline double CGHeldHours(NSArray *h) {
+    if (![h isKindOfClass:[NSArray class]]) return 0;
+    double hours = 0;
+    for (NSUInteger i = 0; i + 1 < h.count; i++) {
+        NSArray *a = h[i], *b = h[i + 1];
+        if (![a isKindOfClass:[NSArray class]] || ![b isKindOfClass:[NSArray class]]) continue;
+        if (a.count < 4 || b.count < 1) continue;
+        if (!([a[3] intValue] & 4)) continue; // cờ đang giữ
+        double gap = [b[0] doubleValue] - [a[0] doubleValue];
+        if (gap > 0 && gap <= 1800) hours += gap / 3600.0;
+    }
+    return hours;
+}
+
+// 0.3.0: hao pin chờ (%/giờ) trong cửa sổ gần nhất, chỉ tính mẫu KHÔNG cắm sạc.
+// Trả về NAN khi chưa đủ dữ liệu (ít hơn 2 mẫu hoặc khoảng đo dưới 30 phút).
+static inline double CGDrainPerHour(NSArray *h, double windowSec) {
+    if (![h isKindOfClass:[NSArray class]] || h.count < 2) return NAN;
+    double now = [[NSDate date] timeIntervalSince1970];
+    NSArray *first = nil, *last = nil;
+    for (NSArray *row in h) {
+        if (![row isKindOfClass:[NSArray class]] || row.count < 4) continue;
+        double t = [row[0] doubleValue];
+        if (t < now - windowSec) continue;
+        if ([row[3] intValue] & 1) continue; // đang cắm nguồn ngoài
+        if (!first) first = row;
+        last = row;
+    }
+    if (!first || !last || first == last) return NAN;
+    double dt = ([last[0] doubleValue] - [first[0] doubleValue]) / 3600.0;
+    if (dt < 0.5) return NAN;
+    return ([first[1] doubleValue] - [last[1] doubleValue]) / dt;
 }
 
 static inline void CGShowAlert(UIViewController *vc, NSString *title, NSString *msg) {

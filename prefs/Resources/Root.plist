@@ -307,6 +307,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Sạc đầy một lần: bỏ qua giới hạn đúng một lần rồi tự quay về mức giữ. Sạc cấp tốc: bỏ qua mọi giới hạn trong số phút bạn đặt, hết giờ tự tắt — dùng khi cần pin gấp trước lúc ra ngoài.</string>
 			<key>label</key>
 			<string>Sạc đầy một lần và cấp tốc</string>
 		</dict>
@@ -822,6 +824,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Các thông báo hiện ngay trên máy (kể cả khi khoá màn hình) để bạn biết ChargeGuard đang làm gì: chạm giới hạn, pin yếu, máy không cho ngắt sạc.</string>
 			<key>label</key>
 			<string>Thông báo</string>
 		</dict>
@@ -883,9 +887,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Khoá máy một lúc thì máy tự giảm tải cho app nền và tắt bớt kết nối không cần. Wi-Fi và thông báo đẩy luôn được giữ nguyên.</string>
+			<string>Hai cơ chế dùng chung công tắc này: (1) ĐÓNG BĂNG APP NỀN theo mức hồ sơ — app ở nền quá lâu bị treo tiến trình, hết tốn CPU/mạng/định vị, chạm icon là chạy tiếp ngay; (2) TIẾT KIỆM KHI TẮT MÀN HÌNH — khoá máy một lúc thì giảm tải thêm như các mục dưới. Danh sách trắng KHOÁ CỨNG trong code (Điện thoại, Tin nhắn, Zalo, Messenger, Báo thức, Tìm iPhone) không bao giờ bị đóng băng — thông báo và cuộc gọi của chúng đi qua đường push hệ thống nên vẫn tới ngay. App đang mở trước mặt không bao giờ bị ghìm.</string>
 			<key>label</key>
-			<string>Tiết kiệm pin khi tắt màn hình</string>
+			<string>Tiết kiệm pin</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -967,9 +971,125 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>key</key>
+			<string>saveNightOn</string>
+			<key>label</key>
+			<string>Ban đêm tự lên mức Siêu</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>22</integer>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>saveNightStart</string>
+			<key>label</key>
+			<string>Giờ bắt đầu đêm</string>
+			<key>shortTitleDataSourceIdentifier</key>
+			<string>saveNightStart</string>
+			<key>values</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+				<integer>4</integer>
+				<integer>5</integer>
+				<integer>6</integer>
+				<integer>7</integer>
+				<integer>8</integer>
+				<integer>9</integer>
+				<integer>10</integer>
+				<integer>11</integer>
+				<integer>12</integer>
+				<integer>13</integer>
+				<integer>14</integer>
+				<integer>15</integer>
+				<integer>16</integer>
+				<integer>17</integer>
+				<integer>18</integer>
+				<integer>19</integer>
+				<integer>20</integer>
+				<integer>21</integer>
+				<integer>22</integer>
+				<integer>23</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>default</key>
+			<integer>6</integer>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>saveNightEnd</string>
+			<key>label</key>
+			<string>Giờ kết thúc đêm</string>
+			<key>shortTitleDataSourceIdentifier</key>
+			<string>saveNightEnd</string>
+			<key>values</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+				<integer>4</integer>
+				<integer>5</integer>
+				<integer>6</integer>
+				<integer>7</integer>
+				<integer>8</integer>
+				<integer>9</integer>
+				<integer>10</integer>
+				<integer>11</integer>
+				<integer>12</integer>
+				<integer>13</integer>
+				<integer>14</integer>
+				<integer>15</integer>
+				<integer>16</integer>
+				<integer>17</integer>
+				<integer>18</integer>
+				<integer>19</integer>
+				<integer>20</integer>
+				<integer>21</integer>
+				<integer>22</integer>
+				<integer>23</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>CGUnit</key>
+			<string>%</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>50.0</real>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>key</key>
+			<string>saveBatteryGate</string>
+			<key>label</key>
+			<string>Chỉ siết mạnh khi pin dưới (%)</string>
+			<key>max</key>
+			<real>80.0</real>
+			<key>min</key>
+			<real>0.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Bật cả hai: tweak ĐO app nào ngốn CPU nền thật rồi chỉ đóng băng đúng app đó (trên ngưỡng bạn đặt), app ngoan chỉ bị giảm ưu tiên. Chỉ bật đóng băng: đóng băng mọi app nền như bản cũ. Phần này không đụng vào hiển thị nên chữ trong app không bị mờ; app được thả ra sẽ chạy lại bình thường.</string>
+			<string>Đóng băng app nền áp cả khi đang dùng máy: hồ sơ Cân bằng (Tiết kiệm) đóng băng sau 10 phút ở nền, hồ sơ Mạnh (Siêu) sau 3 phút và ngưỡng CPU thấp hơn. App đang phát nhạc/video nền, đang dẫn đường, đang tải dở hoặc đang trong cuộc gọi được miễn đóng băng cho tới khi xong việc. App mở từ 5 lần/ngày được máy tự học vào danh sách luôn được sống. Giảm CPU: app nền ngốn quá ngưỡng thì bị đóng băng sớm (khi bật cả hai) hoặc hạ ưu tiên.</string>
 			<key>label</key>
 			<string>Giảm CPU và đóng băng app nền</string>
 		</dict>
@@ -1013,11 +1133,43 @@
 			<key>key</key>
 			<string>sFreeze</string>
 			<key>label</key>
-			<string>Đóng băng app nền</string>
+			<string>Đóng băng app nền (theo mức hồ sơ)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>key</key>
+			<string>saveScreenOffCPU</string>
+			<key>label</key>
+			<string>Hạ ngưỡng CPU khi tắt màn hình</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>key</key>
+			<string>gameText</string>
+			<key>label</key>
+			<string>App game (bundle id, cách nhau dấu phẩy)</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>perAppInfo</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Chỉnh riêng từng app &amp; app đã học…</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Chỉ tắt trong lúc máy đang khoá và chế độ tiết kiệm đã chạy; mở màn hình là mọi kết nối được bật lại nguyên trạng. Wi-Fi và đường push thông báo không bị đụng tới.</string>
 			<key>label</key>
 			<string>Tắt kết nối khi khoá máy</string>
 		</dict>
@@ -1092,6 +1244,46 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Bản 0.2.3 nóng máy vì daemon kiểm tra mỗi 15 giây và ghi file liên tục. Bản 0.3.0: daemon gõ nhịp thích ứng (15/60/300 giây theo trạng thái), chỉ ghi file khi có thay đổi thật, và tự giảm tải khi pin nóng. Số lần daemon thức/ghi mỗi ngày hiện ở thẻ Trạng thái trên cùng để bạn đối chiếu.</string>
+			<key>label</key>
+			<string>Tự bảo vệ — chống chính tweak làm nóng máy</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>key</key>
+			<string>selfGuard</string>
+			<key>label</key>
+			<string>Daemon tự giảm tải khi máy nóng</string>
+		</dict>
+		<dict>
+			<key>CGUnit</key>
+			<string>°C</string>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<real>42.0</real>
+			<key>defaults</key>
+			<string>com.chargeguard.prefs</string>
+			<key>key</key>
+			<string>selfTemp</string>
+			<key>label</key>
+			<string>Ngưỡng tự giảm tải (°C)</string>
+			<key>max</key>
+			<real>48.0</real>
+			<key>min</key>
+			<real>38.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Khôi phục: thả mọi app đang bị đóng băng và bật lại các kết nối đã tắt. Đặt lại: xoá toàn bộ cài đặt ChargeGuard về mặc định. Xuất/nhập: lưu và khôi phục cấu hình qua file JSON.</string>
 			<key>label</key>
 			<string>Công cụ</string>
 		</dict>
@@ -1167,9 +1359,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Giới hạn sạc, sạc xung, lưu kho pin, làm mát khi sạc, tiết kiệm khi tắt màn hình. Log nằm ở Documents/ChargeGuard.log — gỡ tweak vẫn còn.</string>
+			<string>0.3.0: daemon chống nóng (nhịp thích ứng, ghi khi thay đổi, tự giảm tải khi máy nóng), đóng băng app nền theo mức Tiết kiệm/Siêu mà vẫn giữ nguyên thông báo cuộc gọi và tin nhắn, miễn đóng băng theo hoạt động, tự học app hay dùng, 5 theme cho app. Các bản trước: giới hạn sạc, sạc xung, lưu kho pin, làm mát khi sạc, tiết kiệm khi tắt màn hình.</string>
 			<key>label</key>
-			<string>ChargeGuard 0.2.3</string>
+			<string>ChargeGuard 0.3.0</string>
 		</dict>
 	</array>
 	<key>title</key>

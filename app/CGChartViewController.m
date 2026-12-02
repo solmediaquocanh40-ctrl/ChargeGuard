@@ -27,7 +27,7 @@
         [t drawAtPoint:CGPointMake(4, y - 7) withAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:9], NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}];
     }
     if (self.samples.count < 2) {
-        [@"Chưa đủ dữ liệu — daemon ghi một mẫu mỗi ~5 phút." drawInRect:plot withAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12], NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}];
+        [@"Chưa đủ dữ liệu — daemon ghi một mẫu mỗi ~15 phút." drawInRect:plot withAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12], NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}];
         return;
     }
     double t0 = [self.samples.firstObject[0] doubleValue];

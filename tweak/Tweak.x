@@ -1,6 +1,10 @@
-// ChargeGuard 0.2.1 - tweak trong SpringBoard: tiết kiệm pin khi tắt màn hình,
+// ChargeGuard 0.3.0 - tweak trong SpringBoard: tiết kiệm pin khi tắt màn hình,
 // thông báo của daemon, hồ sơ sạc theo Wi-Fi, sạc đầy theo Lịch, ghi nhận mất điện,
 // báo động rút sạc, và các biện pháp làm mát phía hệ thống khi sạc nóng.
+// 0.3.0: thêm engine ĐÓNG BĂNG APP NỀN theo mức hồ sơ (Tiết kiệm 10 phút / Siêu
+// 3 phút) với danh sách trắng khoá cứng trong code, miễn đóng băng theo hoạt động,
+// tự học app hay dùng, nới khi chơi game; vòng kiểm tra định kỳ giãn 120 giây và
+// chỉ chạy khi có tính năng bật (bản cũ 30 giây vô điều kiện — một nguồn nóng máy).
 // (Chỉnh kích thước icon đã gỡ khỏi ChargeGuard từ 0.2.1 để làm tweak riêng.)
 // Wi-Fi và push notification KHÔNG bị đụng tới. Chữ trong app KHÔNG bị đụng tới:
 // phần tiết kiệm chỉ giảm CPU/đóng băng tiến trình nền, không chạm vào hiển thị.
@@ -69,6 +73,7 @@ int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize
 @interface SBApplication : NSObject
 - (NSString *)bundleIdentifier;
 - (int)pid;
+- (id)processState;
 @end
 @interface SBApplicationController : NSObject
 + (instancetype)sharedInstance;
@@ -94,6 +99,15 @@ static NSString *gLastCtxSSID = nil;
 static BOOL gOutagePending = NO;
 static double gOutageStart = 0;
 static BOOL gAlarmArmed = NO;
+// 0.3.0: trạng thái engine đóng băng app nền (khai báo ở đây vì RestoreAll /
+// RecoverFromCrash ở phía trên cũng cần thả các app engine đang giữ)
+static NSMutableDictionary<NSString *, NSNumber *> *gBgSince = nil;      // bid -> mốc rơi xuống nền
+static NSMutableDictionary<NSString *, NSDictionary *> *gFrozenApps = nil; // bid -> {pid, since}
+static NSString *gFrontBid = nil;
+static BOOL gMediaPlaying = NO;
+static BOOL gEngineDead = NO;   // không đọc được trạng thái app -> engine tự tắt hẳn
+static void UnfreezeEngineApps(NSString *why);
+
 // 0.2.1: trạng thái làm mát phía SpringBoard
 static BOOL gCoolWasActive = NO;
 static BOOL gCoolDidLPM = NO;
@@ -151,9 +165,24 @@ static void SaveFrozenList(void) {
     [a writeToFile:FROZEN_LIST atomically:YES];
 }
 
+// 0.3.0: danh sách trắng KHOÁ CỨNG trong code — app liên lạc và app sống còn
+// không bao giờ bị đóng băng ở bất kỳ đường nào, người dùng không gỡ được
+// qua Cài đặt. Thông báo/cuộc gọi của các app này đi qua đường push hệ thống.
+static BOOL CGHardWhitelisted(NSString *bid) {
+    static NSSet *hard = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        hard = [NSSet setWithObjects:@"com.apple.mobilephone", @"com.apple.MobileSMS",
+                @"vn.com.vng.zingalo", @"com.facebook.Messenger",
+                @"com.apple.mobiletimer", @"com.apple.findmy", nil];
+    });
+    return bid && [hard containsObject:bid];
+}
+
 static BOOL AppIsCandidate(SBApplication *app, NSArray *except, NSString **bidOut, int *pidOut) {
     NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
     if (!bid || [except containsObject:bid]) return NO;
+    if (CGHardWhitelisted(bid)) return NO;                 // 0.3.0: khoá cứng trong code
     if ([bid hasPrefix:@"com.apple."]) return NO;          // không đụng app của Apple
     int pid = [app respondsToSelector:@selector(pid)] ? [app pid] : 0;
     if (pid <= 1) return NO;
@@ -213,6 +242,9 @@ static void ThrottleAndFreeze(NSDictionary *p) {
     NSDictionary *cpu = nil;
     if (doCPU && doFreeze) cpu = SampleAppCPU(apps, except);
     int level = p[K_S_CPU_LEVEL] ? [p[K_S_CPU_LEVEL] intValue] : 15;
+    // 0.3.0: đường này chỉ chạy khi màn hình đã tắt — hạ ngưỡng CPU một nấc để
+    // app ngốn vừa cũng bị xử lý (mặc định bật, tắt được trong Cài đặt).
+    if (PB(p, K_SAVE_SCREENOFF_CPU, YES)) { level -= 5; if (level < 5) level = 5; }
     NSDictionary *names = cpu[@"__names"];
 
     for (SBApplication *app in apps) {
@@ -303,8 +335,9 @@ static void ApplySavings(void) {
 }
 
 static void RestoreAll(NSString *why) {
-    if (!gActive && !gFrozen.count && !gThrottled.count && !gDidBT && !gDidLoc && !gDidLPM && !gDidAirDrop) return;
+    if (!gActive && !gFrozen.count && !gThrottled.count && !gDidBT && !gDidLoc && !gDidLPM && !gDidAirDrop && !gFrozenApps.count) return;
     CGLog(@"KHÔI PHỤC (%@)", why);
+    UnfreezeEngineApps(why);
     for (NSNumber *n in gFrozen) kill(n.intValue, SIGCONT);
     for (NSNumber *n in gThrottled) setpriority(PRIO_DARWIN_PROCESS, n.intValue, 0);
     gFrozen = nil; gThrottled = nil;
@@ -331,6 +364,14 @@ static void RecoverFromCrash(void) {
     for (NSNumber *n in left) { kill(n.intValue, SIGCONT); setpriority(PRIO_DARWIN_PROCESS, n.intValue, 0); }
     if (left.count) CGLog(@"khôi phục %lu app bị đóng băng từ lần trước", (unsigned long)left.count);
     [[NSFileManager defaultManager] removeItemAtPath:FROZEN_LIST error:nil];
+    // 0.3.0: thả cả app do engine đóng băng nền đang giữ
+    NSArray *eng = [NSArray arrayWithContentsOfFile:CG_FROZEN_PATH];
+    if ([eng isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *rec in eng)
+            if ([rec isKindOfClass:[NSDictionary class]]) kill([rec[@"pid"] intValue], SIGCONT);
+        if (eng.count) CGLog(@"khôi phục %lu app bị đóng băng nền từ lần trước", (unsigned long)eng.count);
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:CG_FROZEN_PATH error:nil];
 }
 
 // ---------- Điều kiện được phép tiết kiệm ----------
@@ -555,6 +596,201 @@ static void HandleCooling(NSDictionary *p, NSDictionary *st) {
     gCoolWasActive = active;
 }
 
+// ---------- 0.3.0: Engine đóng băng app nền theo mức hồ sơ ----------
+// Quyết định dựa trên trạng thái app (processState.visibility — đọc rất rẻ)
+// cộng mốc thời gian app rơi xuống nền, kiểm tra mỗi 30 giây. KHÔNG quét
+// proc_pidinfo ở đường này (đó là việc của vòng CPU riêng, đã giãn thưa).
+// Mọi API riêng đều qua respondsToSelector: nếu không app nào đọc được trạng
+// thái thì engine tự tắt hẳn và ghi log, không đoán bừa.
+static int CGAppVisibility(SBApplication *app) {
+    if (![app respondsToSelector:@selector(processState)]) return -1;
+    id st = ((id (*)(id, SEL))objc_msgSend)(app, @selector(processState));
+    if (!st || ![st respondsToSelector:@selector(visibility)]) return -1;
+    return ((int (*)(id, SEL))objc_msgSend)(st, @selector(visibility)); // 1 = nền, 2 = trước mặt
+}
+
+static NSString *CGFrontmostBid(void) {
+    id shared = [UIApplication sharedApplication];
+    SEL sel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
+    if (![shared respondsToSelector:sel]) return nil;
+    id app = ((id (*)(id, SEL))objc_msgSend)(shared, sel);
+    if ([app respondsToSelector:@selector(bundleIdentifier)]) return [app bundleIdentifier];
+    return nil;
+}
+
+static BOOL CGCallActiveNow(void) {
+    Class tc = objc_getClass("TUCallCenter");
+    if (tc && [tc respondsToSelector:@selector(sharedInstance)]) {
+        id cc = ((id (*)(id, SEL))objc_msgSend)(tc, @selector(sharedInstance));
+        SEL s = NSSelectorFromString(@"currentCallCount");
+        if ([cc respondsToSelector:s]) return ((long (*)(id, SEL))objc_msgSend)(cc, s) > 0;
+    }
+    return NO;
+}
+
+// Đang phát nhạc/video nền thì engine tạm dừng toàn bộ (bảo thủ: chưa xác định
+// chắc chắn được app nào đang phát thì không đóng băng app nào cả).
+static void CGRefreshMediaPlaying(void) {
+    void *h = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+    typedef void (*GetPlaying)(dispatch_queue_t, void (^)(Boolean));
+    GetPlaying fn = h ? (GetPlaying)dlsym(h, "MRMediaRemoteGetNowPlayingApplicationIsPlaying") : NULL;
+    if (!fn) { gMediaPlaying = NO; return; }
+    fn(dispatch_get_main_queue(), ^(Boolean playing) { gMediaPlaying = playing; });
+}
+
+static void CGWriteFrozenFile(void) {
+    NSMutableArray *a = [NSMutableArray array];
+    for (NSString *bid in gFrozenApps) {
+        NSDictionary *rec = gFrozenApps[bid];
+        [a addObject:@{@"bundleID": bid, @"pid": rec[@"pid"] ?: @0, @"since": rec[@"since"] ?: @0}];
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:[CG_FROZEN_PATH stringByDeletingLastPathComponent]
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    [a writeToFile:CG_FROZEN_PATH atomically:YES];
+    chmod([CG_FROZEN_PATH fileSystemRepresentation], 0666);
+}
+
+static void CGUnfreezeApp(NSString *bid, NSString *why) {
+    NSDictionary *rec = gFrozenApps[bid];
+    if (!rec) return;
+    kill([rec[@"pid"] intValue], SIGCONT);
+    [gFrozenApps removeObjectForKey:bid];
+    CGLog(@"thả đóng băng %@ (%@)", bid, why);
+    CGWriteFrozenFile();
+}
+
+static void UnfreezeEngineApps(NSString *why) {
+    if (!gFrozenApps.count) return;
+    for (NSString *bid in [gFrozenApps allKeys]) {
+        kill([gFrozenApps[bid][@"pid"] intValue], SIGCONT);
+        CGLog(@"thả đóng băng %@ (%@)", bid, why);
+    }
+    [gFrozenApps removeAllObjects];
+    CGWriteFrozenFile();
+}
+
+// Tự học app hay dùng: đếm số lần app ra trước mặt trong ngày; từ 5 lần/ngày
+// thì app vào danh sách luôn được sống (hiện công khai trong khoá learnedApps).
+static void CGCountActivation(NSString *bid) {
+    if (!bid || CGHardWhitelisted(bid)) return;
+    NSMutableDictionary *st = [NSMutableDictionary dictionaryWithContentsOfFile:CG_LEARN_PATH];
+    NSDateFormatter *df = [NSDateFormatter new];
+    df.dateFormat = @"yyyy-MM-dd";
+    NSString *today = [df stringFromDate:[NSDate date]];
+    if (![st isKindOfClass:[NSMutableDictionary class]] || ![st[@"day"] isEqualToString:today])
+        st = [@{@"day": today, @"counts": @{}} mutableCopy];
+    NSMutableDictionary *counts = [st[@"counts"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    int n = [counts[bid] intValue] + 1;
+    counts[bid] = @(n);
+    st[@"counts"] = counts;
+    [[NSFileManager defaultManager] createDirectoryAtPath:[CG_LEARN_PATH stringByDeletingLastPathComponent]
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    [st writeToFile:CG_LEARN_PATH atomically:YES];
+    if (n >= 5) {
+        NSMutableArray *learned = [NSMutableArray arrayWithArray:(Prefs()[K_LEARNED_APPS] ?: @[])];
+        if (![learned containsObject:bid]) {
+            [learned addObject:bid];
+            SetPref(K_LEARNED_APPS, learned);
+            CGLog(@"tự học: %@ mở %d lần/ngày -> thêm vào danh sách luôn được sống", bid, n);
+        }
+    }
+}
+
+static BOOL CGInHourWindow(int startH, int endH) {
+    if (startH == endH) return NO;
+    NSInteger h = [[NSCalendar currentCalendar] component:NSCalendarUnitHour fromDate:[NSDate date]];
+    if (startH < endH) return h >= startH && h < endH;
+    return h >= startH || h < endH;
+}
+
+// Mức hồ sơ hiệu lực: lịch đêm ép lên Siêu; pin còn trên ngưỡng cổng thì Siêu
+// hạ xuống Cân bằng cho mượt (Phần 6 của thiết kế 0.3.0).
+static int CGEffectiveProfile(NSDictionary *p) {
+    int prof = p[K_PROFILE] ? [p[K_PROFILE] intValue] : 0;
+    if (PB(p, K_SAVE_NIGHT_ON, NO) &&
+        CGInHourWindow(p[K_SAVE_NIGHT_START] ? [p[K_SAVE_NIGHT_START] intValue] : 22,
+                       p[K_SAVE_NIGHT_END] ? [p[K_SAVE_NIGHT_END] intValue] : 6))
+        prof = 3;
+    int gate = p[K_SAVE_BATT_GATE] ? [p[K_SAVE_BATT_GATE] intValue] : 50;
+    if (gate > 0 && prof == 3 && [Status()[S_PERCENT] intValue] > gate) prof = 2;
+    return prof;
+}
+
+static void CGFreezeCheck(void) {
+    if (gEngineDead) return;
+    NSDictionary *p = Prefs();
+    if (!PB(p, K_SAVE_ON, NO) || !PB(p, K_S_FREEZE, NO)) { UnfreezeEngineApps(@"đã tắt tiết kiệm/đóng băng"); return; }
+    if (CGCallActiveNow()) return;                 // đang có cuộc gọi: không đụng gì
+    CGRefreshMediaPlaying();
+    if (gMediaPlaying) return;                     // đang phát nhạc/video nền: tạm dừng đóng băng
+    NSString *front = CGFrontmostBid();
+    NSArray *games = [p[K_GAME_APPS] isKindOfClass:[NSArray class]] ? p[K_GAME_APPS] : @[];
+    if (front && [games containsObject:front]) return; // game đang mở: nới toàn bộ cơ chế siết
+    if (front && ![front isEqualToString:gFrontBid]) {
+        CGCountActivation(front);
+        gFrontBid = [front copy];
+    }
+
+    int prof = CGEffectiveProfile(p);
+    int delayMin = prof >= 3 ? 3 : 10;             // Siêu 3 phút, Tiết kiệm 10 phút
+    NSArray *except = [p[K_EXCEPT] isKindOfClass:[NSArray class]] ? p[K_EXCEPT] : @[];
+    NSArray *learned = [p[K_LEARNED_APPS] isKindOfClass:[NSArray class]] ? p[K_LEARNED_APPS] : @[];
+    NSDictionary *perApp = [p[K_FREEZE_PER_APP] isKindOfClass:[NSDictionary class]] ? p[K_FREEZE_PER_APP] : @{};
+    double now = [[NSDate date] timeIntervalSince1970];
+    NSArray *apps = RunningApps();
+    NSMutableSet *seen = [NSMutableSet set];
+    BOOL anyReadable = NO;
+
+    for (SBApplication *app in apps) {
+        NSString *bid = [app respondsToSelector:@selector(bundleIdentifier)] ? [app bundleIdentifier] : nil;
+        if (!bid) continue;
+        [seen addObject:bid];
+        int pid = [app respondsToSelector:@selector(pid)] ? [app pid] : 0;
+        BOOL never = CGHardWhitelisted(bid) || [except containsObject:bid] || [learned containsObject:bid]
+                     || (perApp[bid] && [perApp[bid] intValue] == 2);
+        if (never) {
+            if (gFrozenApps[bid]) CGUnfreezeApp(bid, @"nằm trong danh sách luôn được sống");
+            [gBgSince removeObjectForKey:bid];
+            continue;
+        }
+        int vis = CGAppVisibility(app);
+        if (vis >= 0) anyReadable = YES;
+        if (vis == 2 || (front && [bid isEqualToString:front])) {
+            if (gFrozenApps[bid]) CGUnfreezeApp(bid, @"app ra trước mặt");
+            [gBgSince removeObjectForKey:bid];
+            continue;
+        }
+        if (vis != 1 || pid <= 1) continue;              // không rõ trạng thái thì không đụng
+        if ([bid hasPrefix:@"com.apple."]) continue;     // app hệ thống của Apple: engine không đóng băng
+        if (gFrozenApps[bid]) {
+            if ([gFrozenApps[bid][@"pid"] intValue] != pid) { // app đã khởi động lại với pid mới
+                [gFrozenApps removeObjectForKey:bid];
+                CGWriteFrozenFile();
+            } else continue;
+        }
+        if (!gBgSince[bid]) { gBgSince[bid] = @(now); continue; }
+        int myDelay = (perApp[bid] && [perApp[bid] intValue] == 0) ? 0 : delayMin;
+        if (now - [gBgSince[bid] doubleValue] >= myDelay * 60.0) {
+            if (kill(pid, SIGSTOP) == 0) {
+                gFrozenApps[bid] = @{@"pid": @(pid), @"since": @(now)};
+                CGLog(@"đóng băng nền %@ (%d) — ở nền %d phút, hồ sơ %d", bid, pid, myDelay, prof);
+                CGWriteFrozenFile();
+            }
+        }
+    }
+
+    if (apps.count && !anyReadable) {
+        gEngineDead = YES;
+        CGLog(@"đóng băng nền: không đọc được trạng thái app (processState/visibility) trên bản iOS này — engine tự tắt, các cơ chế tiết kiệm cũ vẫn chạy");
+        UnfreezeEngineApps(@"engine tự tắt");
+        return;
+    }
+    BOOL dirty = NO;
+    for (NSString *bid in [gFrozenApps allKeys]) if (![seen containsObject:bid]) { [gFrozenApps removeObjectForKey:bid]; dirty = YES; }
+    for (NSString *bid in [gBgSince allKeys]) if (![seen containsObject:bid]) [gBgSince removeObjectForKey:bid];
+    if (dirty) CGWriteFrozenFile();
+}
+
 // ---------- Vòng kiểm tra định kỳ ----------
 static void PeriodicTick(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -563,6 +799,12 @@ static void PeriodicTick(void) {
         RestoreAll(@"nút Khôi phục");
     }
     NSDictionary *p = Prefs(), *st = Status();
+    // 0.3.0: không tính năng nào bật thì vòng này nằm yên — bản cũ chạy đủ việc
+    // mỗi 30 giây kể cả khi người dùng tắt hết (một nguồn nóng máy).
+    BOOL anyFeature = PB(p, K_ENABLED, NO) || PB(p, K_SAVE_ON, NO) || PB(p, K_COOL_ON, NO) || PB(p, K_NOTIFY, NO)
+        || PB(p, K_LOWBAT_ON, NO) || PB(p, K_CABLE_ON, NO) || PB(p, K_OUTAGE_ON, NO) || PB(p, K_ALARM_ON, NO)
+        || PB(p, K_CAL_ON, NO) || ([p[K_HOME_WIFI] isKindOfClass:[NSString class]] && [p[K_HOME_WIFI] length] > 0);
+    if (!anyFeature) return;
     double now = [[NSDate date] timeIntervalSince1970];
 
     // thông báo chạm giới hạn (như bản cũ)
@@ -652,8 +894,10 @@ static void PeriodicTick(void) {
 %ctor {
     @autoreleasepool {
         if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.springboard"]) return;
-        CGLog(@"tweak 0.2.3 nạp vào SpringBoard");
+        CGLog(@"tweak 0.3.0 nạp vào SpringBoard");
         RecoverFromCrash();
+        gBgSince = [NSMutableDictionary dictionary];
+        gFrozenApps = [NSMutableDictionary dictionary];
 
         int tok1, tok2;
         notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &tok1, dispatch_get_main_queue(), ^(int t) {
@@ -664,11 +908,22 @@ static void PeriodicTick(void) {
             RestoreAll(@"thông báo từ Cài đặt");
         });
 
+        // 0.3.0: vòng định kỳ giãn từ 30 giây lên 120 giây và tự nằm yên khi
+        // không tính năng nào bật (xem PeriodicTick).
         dispatch_source_t tick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        dispatch_source_set_timer(tick, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), 30 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
+        dispatch_source_set_timer(tick, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), 120 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
         dispatch_source_set_event_handler(tick, ^{ @autoreleasepool { PeriodicTick(); } });
         dispatch_resume(tick);
         // giữ tham chiếu cho timer sống suốt (gán vào biến static)
         static dispatch_source_t keep; keep = tick; (void)keep;
+
+        // 0.3.0: nhịp riêng của engine đóng băng nền (30 giây, chỉ đọc trạng thái app)
+        dispatch_source_t ftick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(ftick, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), 30 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
+        dispatch_source_set_event_handler(ftick, ^{ @autoreleasepool {
+            @try { CGFreezeCheck(); } @catch (NSException *e) { CGLog(@"đóng băng nền: lỗi %@", e.reason); }
+        } });
+        dispatch_resume(ftick);
+        static dispatch_source_t keepF; keepF = ftick; (void)keepF;
     }
 }

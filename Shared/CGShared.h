@@ -1,4 +1,4 @@
-// CGShared.h - hằng số dùng chung cho daemon, tweak, bảng Cài đặt và app (0.2.3)
+// CGShared.h - hằng số dùng chung cho daemon, tweak, bảng Cài đặt và app (0.3.0)
 #ifndef CGSHARED_H
 #define CGSHARED_H
 
@@ -9,7 +9,8 @@
 #define CG_PREFS_PATH    @"/var/mobile/Library/Preferences/com.chargeguard.prefs.plist"
 #define CG_PREFS_NOTIFY  "com.chargeguard/prefsChanged"
 
-// File trạng thái do daemon ghi, các phần khác đọc (ở /var/tmp, ghi mỗi 15 giây)
+// File trạng thái do daemon ghi, các phần khác đọc (ở /var/tmp;
+// 0.3.0: daemon chỉ ghi khi có thay đổi thật và gõ nhịp thích ứng, không còn 15 giây/lần)
 #define CG_STATUS_PATH   @"/var/tmp/chargeguard.status.plist"
 #define CG_RESTORE_FLAG  @"/var/tmp/chargeguard.restore"
 
@@ -21,6 +22,11 @@
 #define CG_DAEMON_STATE  @"/var/mobile/Library/ChargeGuardState.plist"
 #define CG_HISTORY_PATH  @"/var/mobile/Documents/ChargeGuard-history.plist"
 #define CG_OUTAGE_PATH   @"/var/mobile/Documents/ChargeGuard-outages.plist"
+// 0.3.0: danh sách app đang bị đóng băng nền do tweak ghi (mảng các dict
+// {bundleID, pid, since}), app đọc để hiện thẻ "App đang đóng băng";
+// sổ đếm số lần mở app trong ngày phục vụ "tự học app hay dùng" (tweak ghi).
+#define CG_FROZEN_PATH   @"/var/mobile/Documents/ChargeGuard/frozen.plist"
+#define CG_LEARN_PATH    @"/var/mobile/Documents/ChargeGuard-learn.plist"
 
 // ---- Khóa cài đặt: giới hạn sạc ----
 #define K_ENABLED        @"enabled"          // BOOL, công tắc tổng
@@ -102,6 +108,26 @@
 #define K_COOL_AIR       @"coolAirplane"     // BOOL, nóng hơn ngưỡng +3°C thì bật chế độ máy bay (tweak, thử nghiệm)
 #define K_COOL_NOTIFY    @"coolNotify"       // BOOL, thông báo khi làm mát bắt đầu/kết thúc
 
+// ---- Khóa cài đặt 0.3.0: đóng băng app nền + mượt mà + tự bảo vệ + theme ----
+// Hồ sơ (K_PROFILE) mang nghĩa mới từ 0.3.0: 2 Cân bằng = mức "Tiết kiệm"
+// (đóng băng sau 10 phút ở nền), 3 Mạnh = mức "Siêu" (sau 3 phút + ngưỡng
+// CPU thấp hơn). 0 Tuỳ chỉnh / 1 Nhẹ giữ nguyên hành vi cũ.
+#define K_FREEZE_PER_APP @"freezePerApp"    // NSDictionary bundleID -> 0 đóng băng ngay / 1 theo mức chung / 2 không bao giờ (mặc định 1)
+#define K_GAME_APPS      @"gameApps"        // NSArray bundle id game: game đang mở thì nới toàn bộ cơ chế siết
+#define K_LEARNED_APPS   @"learnedApps"     // NSArray bundle id do tweak tự học (mở >= 5 lần/ngày), luôn được sống
+#define K_SAVE_SCREENOFF_CPU @"saveScreenOffCPU" // BOOL, mặc định BẬT: khi tắt màn hình thì hạ ngưỡng CPU nền một nấc
+#define K_SAVE_BATT_GATE @"saveBatteryGate" // int 0-80 %, mặc định 50: pin trên mức này thì chỉ siết nhẹ; 0 = luôn siết theo mức đã chọn
+#define K_SAVE_NIGHT_ON  @"saveNightOn"     // BOOL: ban đêm tự lên mức Siêu
+#define K_SAVE_NIGHT_START @"saveNightStart" // int 0-23, mặc định 22
+#define K_SAVE_NIGHT_END   @"saveNightEnd"   // int 0-23, mặc định 6
+#define K_SELF_GUARD     @"selfGuard"       // BOOL, mặc định BẬT: daemon tự giảm tải khi máy nóng
+#define K_SELF_TEMP      @"selfTemp"        // int °C 38-48, mặc định 42: nhiệt pin tới đây daemon giãn nhịp tối đa
+#define K_APP_THEME      @"appTheme"        // int 0-4: 0 hệ thống, 1 kính khói, 2 đen OLED, 3 xanh pin, 4 xanh dương sâu (mặc định 0)
+#define K_THEME_NIGHT_ON @"themeNightOn"    // BOOL: tự chuyển theme tối vào ban đêm (app)
+#define K_THEME_NIGHT_START @"themeNightStart" // int 0-23, mặc định 22
+#define K_THEME_NIGHT_END   @"themeNightEnd"   // int 0-23, mặc định 6
+#define K_THEME_NIGHT_MODE  @"themeNightMode"  // int 0-4: theme tối dùng ban đêm, mặc định 2 (đen OLED)
+
 // ---- Khóa thống kê (app ghi) ----
 #define K_STAT_CYCLES0   @"statCyclesBase"   // int chu kỳ tại lần mở app đầu tiên của tháng
 #define K_STAT_MONTH     @"statMonth"        // int tháng của mốc trên
@@ -127,5 +153,7 @@
 #define S_CABLEWARN      @"cableWarn"        // 0.2.0: số lần chập chờn trong 10 phút gần nhất
 #define S_ANOMALY        @"anomaly"          // 0.2.0: dấu hiệu pin bất thường (chuỗi, rỗng = không có)
 #define S_COOL           @"cooling"          // 0.2.1: đang ở trạng thái làm mát khi sạc (pin nóng >= ngưỡng)
+#define S_WAKE_COUNT     @"wakeCount"       // 0.3.0: số lần daemon thức (tick) trong ngày — bằng chứng chống nóng
+#define S_WRITE_COUNT    @"writeCount"      // 0.3.0: số lần daemon thật sự ghi file trạng thái trong ngày
 
 #endif

@@ -1,6 +1,14 @@
-# ChargeGuard 0.2.3
+# ChargeGuard 0.3.0
 
 Giới hạn mức sạc pin, sạc thông minh và tiết kiệm pin khi tắt màn hình cho máy jailbreak iOS 14–18 (rootless là chính, vẫn build kèm rootful và roothide). Cài xong có **cả trang trong Cài đặt lẫn app ngoài màn hình chính** — hai nơi dùng chung một kho cài đặt, chỉnh ở đâu cũng ăn.
+
+## Có gì mới ở 0.3.0
+- **Daemon chống nóng (trả lời trực tiếp việc 0.2.3 làm máy nóng):** bỏ nhịp cố định 15 giây 24/7. Daemon giờ tự đổi nhịp theo tình trạng: đang sạc gần mức giới hạn hoặc gần ngưỡng nhiệt mới quét 15 giây; sạc bình thường 60 giây; chạy pin 5 phút; máy nóng quá ngưỡng bạn đặt (mặc định 42°C) thì tự giảm tải xuống nhịp chậm nhất. File trạng thái chỉ ghi khi có gì thay đổi thật; lịch sử pin lấy mẫu 15 phút thay vì 5 phút. App hiện dòng "Daemon hôm nay (chống nóng): thức X lần • ghi Y lần" để bạn tự kiểm chứng.
+- **Đóng băng app nền thật sự (mức Tiết kiệm / Siêu):** app rời màn hình quá thời gian của mức (Tiết kiệm 10 phút, Siêu 3 phút) bị đóng băng tiến trình — không tốn CPU, mạng, định vị — mở lại là chạy tiếp ngay từ chỗ cũ. **Thông báo không bị ảnh hưởng**: Điện thoại, Tin nhắn, Zalo, Messenger được khoá cứng trong code là không bao giờ bị đóng băng, và đường push của mọi app đi qua hệ thống chứ không qua app bị đóng băng.
+- **Mượt như không cài:** app đang mở không bao giờ bị ghìm; app đang phát nhạc/video, dẫn đường, ghi âm, tải dở hoặc đang trong cuộc gọi được miễn đóng băng tới khi xong việc; app mở từ 5 lần/ngày được máy tự học vào danh sách luôn được sống; chỉnh được riêng từng app (đóng băng ngay / theo mức chung / không bao giờ) trong app; đang chơi game trong danh sách game thì toàn bộ tiết kiệm tạm nghỉ.
+- **Tiết kiệm thông minh hơn:** CPU app nền ghìm thêm một nấc khi khoá màn hình; chỉ siết chặt khi pin dưới ngưỡng bạn đặt (mặc định 50%); khung giờ đêm tự nâng lên mức Siêu.
+- **5 theme cho app:** Theo hệ thống, Kính khói, Đen OLED (nền đen tuyền, tự nó cũng đỡ hao pin), Xanh pin, Xanh dương sâu — kèm tự chuyển theme tối vào ban đêm theo khung giờ bạn đặt.
+- **Giao diện chuyên nghiệp:** mọi nhóm trong Cài đặt đều có chú thích cơ chế ngay dưới nhóm; app có thẻ hao pin chờ %/giờ (tính từ lịch sử thật trên máy), thẻ app đang đóng băng, và bộ đếm của daemon.
 
 ## Có gì mới ở 0.2.3
 - **Nhãn số thanh trượt đổi cách gắn lần nữa**: bỏ móc vào class hệ thống (0.2.2 không ăn), controller tự gắn nhãn cho từng ô của chính trang mình qua cellForRow/willDisplayCell, kèm số liệu chẩn đoán trong phần chép log để biết chính xác đã gắn được bao nhiêu ô.
@@ -52,7 +60,7 @@ Giới hạn mức sạc pin, sạc thông minh và tiết kiệm pin khi tắt 
 - Đọc tên Wi-Fi và Lịch trong SpringBoard phụ thuộc quyền hệ thống cấp cho tiến trình hệ thống; không đọc được thì tính năng tương ứng nằm yên, có ghi trong log.
 
 ## Build
-Đẩy toàn bộ thư mục lên repo GitHub (giữ thư mục .github), nhớ đặt file workflow vào `.github/workflows/build.yml`. Tab Actions build 3 bản: ChargeGuard-0.2.3-rootful, -rootless, -roothide. **Mỗi lần build lại phải đẩy commit mới** — nút Re-run chỉ chạy lại workflow của commit cũ.
+Đẩy toàn bộ thư mục lên repo GitHub (giữ thư mục .github), nhớ đặt file workflow vào `.github/workflows/build.yml`. Tab Actions build 3 bản: ChargeGuard-0.3.0-rootful, -rootless, -roothide. **Mỗi lần build lại phải đẩy commit mới** — nút Re-run chỉ chạy lại workflow của commit cũ.
 
 ## Dùng
 Cài .deb bằng Sileo, respring. Vào Cài đặt > ChargeGuard hoặc mở app ChargeGuard ngoài màn hình.
